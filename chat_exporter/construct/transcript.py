@@ -2,10 +2,19 @@ import html
 import re
 import traceback
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, List, Mapping, Optional
 
 import pytz
 
+from chat_exporter.branding import (
+    TranscriptMetadata,
+    _safe_hex_color,
+    _safe_url,
+    render_brand_css,
+    render_brand_footer,
+    render_brand_panel_badge,
+    render_metadata_banner,
+)
 from chat_exporter.construct.assets.component import Component
 from chat_exporter.construct.attachment_handler import AttachmentHandler
 from chat_exporter.construct.message import gather_messages
@@ -42,6 +51,7 @@ class TranscriptDAO:
         bot: Optional[discord.Client],
         attachment_handler: Optional[AttachmentHandler],
         raise_exceptions: bool = False,
+        ticket_metadata: Optional[TranscriptMetadata | Mapping[str, Any]] = None,
     ):
         self.channel = channel
         self.messages = messages
@@ -54,6 +64,7 @@ class TranscriptDAO:
         self.pytz_timezone = pytz_timezone
         self.attachment_handler = attachment_handler
         self.raise_exceptions = raise_exceptions
+        self.ticket_metadata = TranscriptMetadata.coerce(ticket_metadata)
 
         # This is to pass timezone in to mention.py without rewriting
         setattr(discord.Guild, "timezone", self.pytz_timezone)
@@ -170,6 +181,22 @@ class TranscriptDAO:
                 [("TIME_FORMAT", time_format, PARSE_MODE_NONE), ("TIMEZONE", str(self.pytz_timezone), PARSE_MODE_NONE)],
             )
 
+        brand_css = render_brand_css(self.ticket_metadata)
+        brand_banner = render_metadata_banner(
+            self.ticket_metadata,
+            channel_name=self.channel.name,
+            message_count=len(self.messages),
+            participant_count=len(meta_data),
+            fallback_logo_url=str(guild_icon),
+        )
+        brand_panel_badge = render_brand_panel_badge(
+            self.ticket_metadata,
+            fallback_logo_url=str(guild_icon),
+        )
+        brand_footer = render_brand_footer(self.ticket_metadata, str(time_now))
+        theme_color = _safe_hex_color(self.ticket_metadata.accent_color)
+        brand_logo_url = _safe_url(self.ticket_metadata.logo_url) or _safe_url(str(guild_icon))
+
         self.html = await fill_out(
             self.channel.guild,
             total,
@@ -191,6 +218,12 @@ class TranscriptDAO:
                 ("SD", sd, PARSE_MODE_NONE),
                 ("SERVER_NAME_SAFE", f"{guild_name}", PARSE_MODE_HTML_SAFE),
                 ("CHANNEL_NAME_SAFE", f"{html.escape(self.channel.name)}", PARSE_MODE_HTML_SAFE),
+                ("THEME_COLOR", theme_color, PARSE_MODE_NONE),
+                ("BRAND_LOGO_URL", brand_logo_url, PARSE_MODE_NONE),
+                ("BRAND_CSS", brand_css, PARSE_MODE_NONE),
+                ("BRAND_BANNER", brand_banner, PARSE_MODE_NONE),
+                ("BRAND_PANEL_BADGE", brand_panel_badge, PARSE_MODE_NONE),
+                ("BRAND_FOOTER", brand_footer, PARSE_MODE_NONE),
             ],
         )
 

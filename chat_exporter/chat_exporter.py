@@ -1,7 +1,8 @@
 import datetime
 import io
-from typing import List, Optional
+from typing import Any, List, Mapping, Optional
 
+from chat_exporter.branding import TranscriptMetadata
 from chat_exporter.construct.attachment_handler import (
     AttachmentHandler,
     AttachmentToDiscordChannelHandler,
@@ -15,6 +16,7 @@ __all__ = [
     "quick_export",
     "export",
     "raw_export",
+    "TranscriptMetadata",
     "AttachmentHandler",
     "AttachmentToLocalFileHostHandler",
     "AttachmentToDiscordChannelHandler",
@@ -79,9 +81,10 @@ async def export(
     fancy_times: Optional[bool] = True,
     before: Optional[datetime.datetime] = None,
     after: Optional[datetime.datetime] = None,
-    support_dev: Optional[bool] = True,
+    support_dev: Optional[bool] = False,
     attachment_handler: Optional[AttachmentHandler] = None,
     raise_exceptions: bool = False,
+    ticket_metadata: Optional[TranscriptMetadata | Mapping[str, Any]] = None,
 ):
     """
     Create a customised transcript of your Discord channel.
@@ -97,6 +100,7 @@ async def export(
     :param after: (optional) datetime.datetime - allows after time for history
     :param attachment_handler: (optional) attachment_handler.AttachmentHandler - allows custom asset handling
     :param raise_exceptions: boolean - raise exceptions if they occur
+    :param ticket_metadata: (optional) TranscriptMetadata or dict for branded header/footer
     :return: string - transcript file make up
     """
     if guild:
@@ -116,6 +120,7 @@ async def export(
             bot=bot,
             attachment_handler=attachment_handler,
             raise_exceptions=raise_exceptions,
+            ticket_metadata=ticket_metadata,
         ).export()
     ).html
 
@@ -128,9 +133,10 @@ async def raw_export(
     bot: Optional[discord.Client] = None,
     military_time: Optional[bool] = False,
     fancy_times: Optional[bool] = True,
-    support_dev: Optional[bool] = True,
+    support_dev: Optional[bool] = False,
     attachment_handler: Optional[AttachmentHandler] = None,
     raise_exceptions: bool = False,
+    ticket_metadata: Optional[TranscriptMetadata | Mapping[str, Any]] = None,
 ):
     """
     Create a customised transcript with your own captured Discord messages
@@ -144,6 +150,7 @@ async def raw_export(
     :param fancy_times: (optional) boolean - set javascript around time display
     :param attachment_handler: (optional) AttachmentHandler - allows custom asset handling
     :param raise_exceptions: boolean - raise exceptions if they occur
+    :param ticket_metadata: (optional) TranscriptMetadata or dict for branded header/footer
     :return: string - transcript file make up
     """
     if guild:
@@ -163,5 +170,6 @@ async def raw_export(
             bot=bot,
             attachment_handler=attachment_handler,
             raise_exceptions=raise_exceptions,
+            ticket_metadata=ticket_metadata,
         ).export()
     ).html

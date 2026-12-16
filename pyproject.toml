@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chat_exporter"
-description = "A simple Discord chat exporter for Python Discord bots."
-version = "3.1.0"
+description = "GaleniusNodes branded fork of DiscordChatExporterPy."
+version = "3.1.0+galenius.1"
 readme = "README.md"
 authors = [
     { name="mahtoid", email="info@mahto.id" }

@@ -17,7 +17,8 @@ If you have any issues or suggestions - open an issue on the Github Repository o
                                     Message Count: {{MESSAGE_COUNT}} Messages
                                     Generated on: {{DATE_TIME}}"
     />
-    <meta name="theme-color" content="#638dfc" />
+    <meta name="theme-color" content="{{THEME_COLOR}}" />
+    <link rel="icon" href="{{BRAND_LOGO_URL}}" />
 
     <!-- Open Graph / Facebook -->
     <meta property="og:type" content="website" />
@@ -2116,6 +2117,7 @@ If you have any issues or suggestions - open an issue on the Github Repository o
         color: #b5bac1;
         font-size: 12px;
       }
+{{BRAND_CSS}}
     </style>
     <link
       rel="stylesheet"
@@ -2209,6 +2211,7 @@ If you have any issues or suggestions - open an issue on the Github Repository o
 
   <body>
     <div class="panel">
+      {{BRAND_PANEL_BADGE}}
       <img
         class="panel__hashtag-icon"
         src="https://cdn.jsdelivr.net/gh/mahtoid/DiscordUtils@master/discord-hashtag.svg"
@@ -2227,6 +2230,8 @@ If you have any issues or suggestions - open an issue on the Github Repository o
         <!-- Magical space goes here -->
       </div>
 
+      {{BRAND_BANNER}}
+
       <div class="info">
         <span class="info__title">Welcome to #{{CHANNEL_NAME}}!</span>
         {{SUBJECT}}
@@ -2236,9 +2241,7 @@ If you have any issues or suggestions - open an issue on the Github Repository o
     </div>
 
     <div class="footer">
-      <span class="footer__text"
-        >This transcript was generated on {{DATE_TIME}}</span
-      >
+      <span class="footer__text">{{BRAND_FOOTER}}</span>
     </div>
 
     <div id="context-menu">
