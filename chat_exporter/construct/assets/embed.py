@@ -185,7 +185,7 @@ class Embed:
         )
 
         self.author = (
-            f'<a class="chatlog__embed-author-name-link" href="{self.embed.author.url}">{self.author}</a>'
+            f'<a class="chatlog__embed-author-name-link" href="{html.escape(str(self.embed.author.url), quote=True)}">{self.author}</a>'
             if (self.embed.author and self.embed.author.url != self.check_against)
             else self.author
         )

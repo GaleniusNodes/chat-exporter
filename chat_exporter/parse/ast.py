@@ -1,4 +1,5 @@
 import datetime
+import html
 import re
 import time
 from typing import List
@@ -102,7 +103,11 @@ class LinkNode(ContainerNode):
         self.url = url
 
     def render(self, guild=None, bot=None):
-        return f'<a href="{self.url}">{self.render_children(guild, bot)}</a>'
+        children = self.render_children(guild, bot)
+        url = html.unescape(self.url).strip()
+        if not url.lower().startswith(("http://", "https://")):
+            return children
+        return f'<a href="{html.escape(url, quote=True)}">{children}</a>'
 
 
 class HtmlNode(Node):
