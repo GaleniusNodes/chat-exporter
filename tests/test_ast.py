@@ -22,6 +22,16 @@ class TestAST(unittest.TestCase):
 
 
 
+    def test_link_rejects_non_http_scheme(self):
+        for text in ("[click](javascript:alert(1))", "[click](JavaScript:alert(1))", "[click](data:text/html,x)"):
+            out = "".join(n.render() for n in self.parser.parse(text))
+            self.assertNotIn("<a", out)
+            self.assertIn("click", out)
+
+    def test_link_escapes_url(self):
+        out = "".join(n.render() for n in self.parser.parse('[x](https://a.test/?q="b")'))
+        self.assertEqual(out, '<a href="https://a.test/?q=&quot;b&quot;">x</a>')
+
     def test_inline_code(self):
         text = "This is `inline code`"
         nodes = self.parser.parse(text)
