@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+early_access: false
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: false
+  poem: false
+  review_status: true
+  path_filters:
+  - '!**/node_modules/**'
+  - '!**/vendor/**'
+  - '!**/dist/**'
+  - '!**/build/**'
+  - '!**/.next/**'
+  - '!**/package-lock.json'
+  - '!**/pnpm-lock.yaml'
+  - '!**/yarn.lock'
+  - '!**/composer.lock'
+  - '!**/go.sum'
+  - '!**/*.min.js'
+  - '!**/*.min.css'
+  - '!**/__pycache__/**'
+  path_instructions:
+  - path: '**/*.py'
+    instructions: Review for async/await correctness, permission checks, safe parameterized database queries,
+      proper exception handling, and ensuring tokens/secrets are never hardcoded or logged.
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
+chat:
+  auto_reply: true
