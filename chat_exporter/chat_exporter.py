@@ -1,6 +1,6 @@
 import datetime
 import io
-from typing import Any, List, Mapping, Optional
+from typing import Any, List, Mapping, Optional, Union
 
 from chat_exporter.branding import TranscriptMetadata
 from chat_exporter.construct.attachment_handler import (
@@ -84,7 +84,7 @@ async def export(
     support_dev: Optional[bool] = False,
     attachment_handler: Optional[AttachmentHandler] = None,
     raise_exceptions: bool = False,
-    ticket_metadata: Optional[TranscriptMetadata | Mapping[str, Any]] = None,
+    ticket_metadata: Optional[Union[TranscriptMetadata, Mapping[str, Any]]] = None,
 ):
     """
     Create a customised transcript of your Discord channel.
@@ -136,7 +136,7 @@ async def raw_export(
     support_dev: Optional[bool] = False,
     attachment_handler: Optional[AttachmentHandler] = None,
     raise_exceptions: bool = False,
-    ticket_metadata: Optional[TranscriptMetadata | Mapping[str, Any]] = None,
+    ticket_metadata: Optional[Union[TranscriptMetadata, Mapping[str, Any]]] = None,
 ):
     """
     Create a customised transcript with your own captured Discord messages

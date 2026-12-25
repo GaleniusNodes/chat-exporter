@@ -2,7 +2,7 @@ import html
 import re
 import traceback
 from datetime import datetime
-from typing import Any, List, Mapping, Optional
+from typing import Any, List, Mapping, Optional, Union
 
 import pytz
 
@@ -51,7 +51,7 @@ class TranscriptDAO:
         bot: Optional[discord.Client],
         attachment_handler: Optional[AttachmentHandler],
         raise_exceptions: bool = False,
-        ticket_metadata: Optional[TranscriptMetadata | Mapping[str, Any]] = None,
+        ticket_metadata: Optional[Union[TranscriptMetadata, Mapping[str, Any]]] = None,
     ):
         self.channel = channel
         self.messages = messages
