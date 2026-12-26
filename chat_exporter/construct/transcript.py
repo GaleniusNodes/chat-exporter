@@ -55,7 +55,7 @@ class TranscriptDAO:
     ):
         self.channel = channel
         self.messages = messages
-        self.limit = int(limit) if limit else None
+        self.limit = int(limit) if limit is not None else None
         self.military_time = military_time
         self.fancy_times = fancy_times
         self.before = before
@@ -148,7 +148,7 @@ class TranscriptDAO:
             )
 
         limit = "start"
-        if self.limit:
+        if self.limit is not None:
             limit = f"latest {self.limit} messages"
 
         subject = await fill_out(
@@ -230,7 +230,14 @@ class TranscriptDAO:
 
 class Transcript(TranscriptDAO):
     async def export(self):
-        if not self.messages:
+        # Only history exports have no selection. An explicitly empty selection
+        # must never expand into a request for the entire channel.
+        if self.messages is not None:
+            if not self.after:
+                self.messages = self.messages[::-1]
+        elif self.limit == 0:
+            self.messages = []
+        else:
             self.messages = [
                 message
                 async for message in self.channel.history(
@@ -239,9 +246,8 @@ class Transcript(TranscriptDAO):
                     after=self.after,
                 )
             ]
-
-        if not self.after:
-            self.messages.reverse()
+            if not self.after:
+                self.messages.reverse()
 
         try:
             return await super().build_transcript()
