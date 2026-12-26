@@ -6,7 +6,6 @@ from pytz import timezone
 
 from chat_exporter.construct.assets import Attachment, AttachmentGrid, Component, Embed, Reaction
 from chat_exporter.construct.attachment_handler import AttachmentHandler
-from chat_exporter.ext.cache import cache
 from chat_exporter.ext.discord_import import discord
 from chat_exporter.ext.discord_utils import DiscordUtils
 from chat_exporter.ext.discriminator import discriminator
@@ -68,6 +67,7 @@ class MessageConstruct:
         meta_data: dict,
         message_dict: dict,
         attachment_handler: Optional[AttachmentHandler],
+        member_cache: Optional[dict] = None,
     ):
         self.message = message
         self.rendered_content = ""
@@ -83,6 +83,7 @@ class MessageConstruct:
 
         self.message_created_at, self.message_edited_at = self.set_time()
         self.meta_data = meta_data
+        self.member_cache = member_cache if member_cache is not None else {}
         self.forwarded = False
 
     def get_message_snapshots(self):
@@ -650,17 +651,17 @@ class MessageConstruct:
             ],
         )
 
-    @cache()
     async def _gather_member(self, author: discord.Member):
-        member = self.guild.get_member(author.id)
-
-        if member:
-            return member
-
-        try:
-            return await self.guild.fetch_member(author.id)
-        except Exception:
-            return None
+        user_id = author.id
+        if user_id not in self.member_cache:
+            member = self.guild.get_member(user_id)
+            if not member:
+                try:
+                    member = await self.guild.fetch_member(user_id)
+                except Exception:
+                    member = None
+            self.member_cache[user_id] = member
+        return self.member_cache[user_id]
 
     async def _gather_user_colour(self, author: discord.Member):
         member = await self._gather_member(author)
@@ -702,6 +703,8 @@ async def gather_messages(
     military_time,
     attachment_handler: Optional[AttachmentHandler],
 ) -> (str, dict):
+    # Member IDs are stable across author instances, but roles are guild-specific.
+    member_cache = {}
     message_html_chunks: List[str] = []
     meta_data: dict = {}
     previous_message: Optional[discord.Message] = None
@@ -728,6 +731,7 @@ async def gather_messages(
             meta_data,
             message_dict,
             attachment_handler,
+            member_cache=member_cache,
         ).construct_message()
 
         message_html_chunks.append(content_html)
