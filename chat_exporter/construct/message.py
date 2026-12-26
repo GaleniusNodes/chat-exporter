@@ -1,4 +1,5 @@
 import html
+from collections import Counter
 from datetime import timedelta
 from typing import List, Optional
 
@@ -45,6 +46,25 @@ def _set_edit_at(message_edited_at):
     return f'<span class="chatlog__reference-edited-timestamp" data-timestamp="{message_edited_at}">(edited)</span>'
 
 
+class _ReplyIndex:
+    def __init__(self, messages):
+        targets = Counter(m.reference.message_id for m in messages if m.reference)
+        self.local = {m.id: m for m in messages if m.id in targets} if targets else {}
+        # A one-off preview is already part of the output. Only keep another
+        # reference to its HTML when a later message could reuse it.
+        self.repeated = {target for target, count in targets.items() if count > 1}
+        self.previews = {}
+
+    async def resolve(self, channel, reference):
+        target_id = reference.message_id
+        if target_id in self.local:
+            return self.local[target_id]
+        resolved = getattr(reference, "resolved", None)
+        if isinstance(resolved, discord.Message) and resolved.id == target_id and resolved.channel.id == channel.id:
+            return resolved
+        return await channel.fetch_message(target_id)
+
+
 class MessageConstruct:
     message_html: str = ""
 
@@ -66,7 +86,7 @@ class MessageConstruct:
         military_time: bool,
         guild: discord.Guild,
         meta_data: dict,
-        message_dict: dict,
+        replies: _ReplyIndex,
         attachment_handler: Optional[AttachmentHandler],
     ):
         self.message = message
@@ -75,7 +95,8 @@ class MessageConstruct:
         self.pytz_timezone = pytz_timezone
         self.military_time = military_time
         self.guild = guild
-        self.message_dict = message_dict
+        self.replies = replies
+        self.reference = ""
         self.attachment_handler = attachment_handler
         self.time_format = "%A, %e %B %Y %I:%M %p"
         if self.military_time:
@@ -224,24 +245,33 @@ class MessageConstruct:
         )
 
     async def build_reference(self):
-        if not self.message.reference:
-            self.message.reference = ""
+        reference = self.message.reference
+        if not reference or reference.message_id is None:
             return
 
-        message: discord.Message = self.message_dict.get(self.message.reference.message_id)
-
-        if not message:
+        target_id = reference.message_id
+        key = (self.message.channel.id, target_id)
+        if key in self.replies.previews:
+            preview = self.replies.previews[key]
+        else:
             try:
-                message: discord.Message = await self.message.channel.fetch_message(self.message.reference.message_id)
-            except (discord.NotFound, discord.HTTPException) as e:
-                self.message.reference = ""
-                if self.forwarded:
-                    self.message.reference = ""
-                    return
-                if isinstance(e, discord.NotFound):
-                    self.message.reference = message_reference_unknown
+                message = await self.replies.resolve(self.message.channel, reference)
+            except discord.NotFound:
+                message = None
+            except discord.HTTPException:
+                # Transient failures should not suppress later retries.
                 return
 
+            preview = await self._render_reference(message) if message is not None else None
+            if target_id in self.replies.repeated:
+                self.replies.previews[key] = preview
+
+        if preview is not None:
+            self.reference = preview
+        elif not self.forwarded:
+            self.reference = message_reference_unknown
+
+    async def _render_reference(self, message):
         is_bot = _gather_user_bot(message.author)
         user_colour = await self._gather_user_colour(message.author)
 
@@ -261,8 +291,7 @@ class MessageConstruct:
             icon = DiscordUtils.interaction_command_icon
             dummy = "Click to see command"
 
-        if not message.content:
-            message.content = dummy
+        content = (message.content or dummy).replace("\n", "").replace("<br>", "")
 
         _, message_edited_at = self.set_time(message)
 
@@ -270,7 +299,7 @@ class MessageConstruct:
             message_edited_at = _set_edit_at(message_edited_at)
 
         avatar_url = message.author.display_avatar if message.author.display_avatar else DiscordUtils.default_avatar
-        self.message.reference = await fill_out(
+        return await fill_out(
             self.guild,
             message_reference,
             [
@@ -279,11 +308,11 @@ class MessageConstruct:
                 ("NAME_TAG", await discriminator(message.author.name, message.author.discriminator), PARSE_MODE_NONE),
                 ("NAME", str(html.escape(message.author.display_name))),
                 ("USER_COLOUR", user_colour, PARSE_MODE_NONE),
-                ("CONTENT", message.content.replace("\n", "").replace("<br>", ""), PARSE_MODE_REFERENCE),
+                ("CONTENT", html.escape(content), PARSE_MODE_REFERENCE),
                 ("EDIT", message_edited_at, PARSE_MODE_NONE),
                 ("ICON", icon, PARSE_MODE_NONE),
                 ("USER_ID", str(message.author.id), PARSE_MODE_NONE),
-                ("MESSAGE_ID", str(self.message.reference.message_id), PARSE_MODE_NONE),
+                ("MESSAGE_ID", str(message.id), PARSE_MODE_NONE),
             ],
         )
 
@@ -333,7 +362,7 @@ class MessageConstruct:
             for snapshot in self.get_message_snapshots():
                 if hasattr(snapshot, "stickers") and snapshot.stickers and hasattr(snapshot.stickers[0], "url"):
                     sticker_image_url = snapshot.stickers[0].url
-                    self.message.reference = ""
+                    self.reference = ""
                     break
 
         if not sticker_image_url:
@@ -391,7 +420,7 @@ class MessageConstruct:
             if hasattr(snapshot, "embeds"):
                 for se in snapshot.embeds:
                     self.forwarded_embeds += await Embed(se, self.guild).flow()
-                    self.message.reference = ""
+                    self.reference = ""
 
         for a in self.message.attachments:
             if self.attachment_handler and isinstance(self.attachment_handler, AttachmentHandler):
@@ -435,7 +464,7 @@ class MessageConstruct:
                     if self.attachment_handler:
                         sa = await self.attachment_handler.process_asset(sa)
                     self.attachments += await Attachment(sa, self.guild).flow()
-                    self.message.reference = ""
+                    self.reference = ""
 
         for c in self.message.components:
             self.components += await Component(c, self.guild, self.message.attachments).flow()
@@ -444,7 +473,7 @@ class MessageConstruct:
             if hasattr(snapshot, "components"):
                 for ac in snapshot.components:
                     self.components += await Component(ac, self.guild).flow()
-                    self.message.reference = ""
+                    self.reference = ""
 
         for r in self.message.reactions:
             self.reactions += await Reaction(r, self.guild).flow()
@@ -491,7 +520,7 @@ class MessageConstruct:
     def _generate_message_divider_check(self):
         return bool(
             self.previous_message is None
-            or self.message.reference != ""
+            or self.reference != ""
             or self.previous_message.type is not discord.MessageType.default
             or self.interaction != ""
             or self.previous_message.author.id != self.message.author.id
@@ -514,7 +543,7 @@ class MessageConstruct:
             if not avatar_url:
                 avatar_url = DiscordUtils.default_avatar
 
-            if self.message.reference != "" or self.interaction:
+            if self.reference != "" or self.interaction:
                 followup_symbol = "<div class='chatlog__followup-symbol'></div>"
 
             time = self.message.created_at
@@ -531,11 +560,7 @@ class MessageConstruct:
                 start_message,
                 [
                     ("REFERENCE_SYMBOL", followup_symbol, PARSE_MODE_NONE),
-                    (
-                        "REFERENCE",
-                        self.message.reference if self.message.reference else self.interaction,
-                        PARSE_MODE_NONE,
-                    ),
+                    ("REFERENCE", self.reference or self.interaction, PARSE_MODE_NONE),
                     ("AVATAR_URL", str(avatar_url), PARSE_MODE_NONE),
                     (
                         "NAME_TAG",
@@ -706,7 +731,7 @@ async def gather_messages(
     meta_data: dict = {}
     previous_message: Optional[discord.Message] = None
 
-    message_dict = {message.id: message for message in messages}
+    replies = _ReplyIndex(messages)
 
     if messages and "thread" in str(messages[0].channel.type) and messages[0].reference:
         channel = guild.get_channel(messages[0].reference.channel_id)
@@ -726,7 +751,7 @@ async def gather_messages(
             military_time,
             guild,
             meta_data,
-            message_dict,
+            replies,
             attachment_handler,
         ).construct_message()
 
