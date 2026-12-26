@@ -18,7 +18,7 @@ from chat_exporter.branding import (
 from chat_exporter.construct.assets.component import Component
 from chat_exporter.construct.attachment_handler import AttachmentHandler
 from chat_exporter.construct.message import gather_messages
-from chat_exporter.ext.cache import clear_cache
+from chat_exporter.ext.cache import cache_scope
 from chat_exporter.ext.discord_import import discord
 from chat_exporter.ext.discord_utils import DiscordUtils
 from chat_exporter.ext.html_generator import (
@@ -73,11 +73,11 @@ class TranscriptDAO:
             pass_bot(bot)
 
     async def build_transcript(self):
-        message_html, meta_data = await gather_messages(
-            self.messages, self.channel.guild, self.pytz_timezone, self.military_time, self.attachment_handler
-        )
-        await self.export_transcript(message_html, meta_data)
-        clear_cache()
+        with cache_scope():
+            message_html, meta_data = await gather_messages(
+                self.messages, self.channel.guild, self.pytz_timezone, self.military_time, self.attachment_handler
+            )
+            await self.export_transcript(message_html, meta_data)
         Component.menu_div_id = 0
         return self
 
