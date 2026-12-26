@@ -17,8 +17,14 @@ PARSE_MODE_REFERENCE = 5
 PARSE_MODE_EMOJI = 6
 PARSE_MODE_HTML_SAFE = 7
 
+_PLACEHOLDER = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
+_TEMPLATE_PARTS = {}
+
 
 async def fill_out(guild, base, replacements):
+    if not replacements:
+        return base
+
     resolved = {}
     for r in replacements:
         if len(r) == 2:  # default case
@@ -27,6 +33,9 @@ async def fill_out(guild, base, replacements):
         else:
             k, v, mode = r
 
+        if mode == PARSE_MODE_NONE:
+            resolved[k] = str(v or "").strip()
+            continue
         if mode == PARSE_MODE_MARKDOWN:
             v = await ParseMarkdown(v, guild, mention_bot).standard_message_flow()
         elif mode == PARSE_MODE_EMBED:
@@ -38,27 +47,31 @@ async def fill_out(guild, base, replacements):
         elif mode == PARSE_MODE_EMOJI:
             v = await ParseMarkdown(v, guild, mention_bot).special_emoji_flow()
         elif mode == PARSE_MODE_HTML_SAFE:
-            if mode != PARSE_MODE_NONE:
-                v = await ParseMarkdown(v, guild, mention_bot).standard_embed_flow()
+            v = await ParseMarkdown(v, guild, mention_bot).standard_embed_flow()
             # escape html characters
             v = html.escape(v, quote=True)
             # escape characters that could be used for xss
             v = json.dumps(v, ensure_ascii=False)[1:-1]
-        elif mode != PARSE_MODE_NONE:
+        else:
             v = await ParseMarkdown(v, guild, mention_bot).standard_embed_flow()
 
         resolved[k] = str(v or "").strip()
 
-    def repl(match):
-        key = match.group(1)
-        return resolved.get(key, match.group(0))
-
-    return re.sub(r"\{\{([A-Z0-9_]+)\}\}", repl, base)
+    # Capturing split alternates literal HTML with field names. Replace
+    # only those slots, never placeholder-like text inside a supplied value.
+    template = _TEMPLATE_PARTS.get(base)
+    parts = template.copy() if template is not None else _PLACEHOLDER.split(base)
+    for i in range(1, len(parts), 2):
+        key = parts[i]
+        parts[i] = resolved[key] if key in resolved else "{{" + key + "}}"
+    return "".join(parts)
 
 
 def read_file(filename):
     with open(filename, "r") as f:
         s = f.read()
+    # Only retain the packaged templates, never dynamic HTML passed to fill_out.
+    _TEMPLATE_PARTS[s] = _PLACEHOLDER.split(s)
     return s
 
 
