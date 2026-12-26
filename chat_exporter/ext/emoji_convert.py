@@ -85,5 +85,5 @@ async def convert(char):
 async def convert_emoji(string):
     x = []
     for ch in graphemes(string):
-        x.append(await convert(ch))
+        x.append(ch if ch.isascii() else await convert(ch))
     return "".join(x)
