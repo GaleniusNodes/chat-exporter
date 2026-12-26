@@ -1,5 +1,4 @@
 import html
-import re
 import traceback
 from datetime import datetime
 from typing import Any, List, Mapping, Optional, Union
@@ -81,7 +80,7 @@ class TranscriptDAO:
         Component.menu_div_id = 0
         return self
 
-    async def export_transcript(self, message_html: str, meta_data: str):
+    async def export_transcript(self, message_html: str, meta_data: dict):
         guild_icon = (
             self.channel.guild.icon
             if (self.channel.guild.icon and len(self.channel.guild.icon) > 2)
@@ -97,35 +96,33 @@ class TranscriptDAO:
             time_now = datetime.now(timezone).strftime("%e %B %Y at %I:%M:%S %p (%Z)")
 
         meta_data_html_chunks: List[str] = []
-        for data in meta_data:
-            creation_time = meta_data[int(data)][1].astimezone(timezone).strftime("%b %d, %Y")
-            joined_time = (
-                meta_data[int(data)][5].astimezone(timezone).strftime("%b %d, %Y")
-                if meta_data[int(data)][5]
-                else "Unknown"
-            )
+        for user_id, details in meta_data.items():
+            user, created_at, bot, avatar, count, joined_at, display = details
+            creation_time = created_at.astimezone(timezone).strftime("%b %d, %Y")
+            joined_time = joined_at.astimezone(timezone).strftime("%b %d, %Y") if joined_at else "Unknown"
 
-            pattern = r"^#\d{4}"
-            discrim = str(meta_data[int(data)][0][-5:])
-            user = str(meta_data[int(data)][0])
+            discrim = ""
+            if len(user) >= 5 and user[-5] == "#" and user[-4:].isdecimal():
+                user, discrim = user[:-5], user[-5:]
 
+            member_id = str(user_id)
             meta_data_html_chunks.append(
                 await fill_out(
                     self.channel.guild,
                     meta_data_temp,
                     [
-                        ("USER_ID", str(data), PARSE_MODE_NONE),
-                        ("USERNAME", user[:-5] if re.match(pattern, discrim) else user, PARSE_MODE_NONE),
-                        ("DISCRIMINATOR", discrim if re.match(pattern, discrim) else ""),
-                        ("BOT", str(meta_data[int(data)][2]), PARSE_MODE_NONE),
-                        ("CREATED_AT", str(creation_time), PARSE_MODE_NONE),
-                        ("JOINED_AT", str(joined_time), PARSE_MODE_NONE),
+                        ("USER_ID", member_id, PARSE_MODE_NONE),
+                        ("USERNAME", html.escape(user), PARSE_MODE_NONE),
+                        ("DISCRIMINATOR", discrim, PARSE_MODE_NONE),
+                        ("BOT", bot, PARSE_MODE_NONE),
+                        ("CREATED_AT", creation_time, PARSE_MODE_NONE),
+                        ("JOINED_AT", joined_time, PARSE_MODE_NONE),
                         ("GUILD_ICON", str(guild_icon), PARSE_MODE_NONE),
-                        ("DISCORD_ICON", str(DiscordUtils.logo), PARSE_MODE_NONE),
-                        ("MEMBER_ID", str(data), PARSE_MODE_NONE),
-                        ("USER_AVATAR", str(meta_data[int(data)][3]), PARSE_MODE_NONE),
-                        ("DISPLAY", str(meta_data[int(data)][6]), PARSE_MODE_NONE),
-                        ("MESSAGE_COUNT", str(meta_data[int(data)][4]), PARSE_MODE_NONE),
+                        ("DISCORD_ICON", DiscordUtils.logo, PARSE_MODE_NONE),
+                        ("MEMBER_ID", member_id, PARSE_MODE_NONE),
+                        ("USER_AVATAR", html.escape(str(avatar)), PARSE_MODE_NONE),
+                        ("DISPLAY", display, PARSE_MODE_NONE),
+                        ("MESSAGE_COUNT", str(count), PARSE_MODE_NONE),
                     ],
                 )
             )
