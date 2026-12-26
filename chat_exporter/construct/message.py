@@ -475,7 +475,7 @@ class MessageConstruct:
             self.guild,
             message_body,
             [
-                ("MESSAGE_ID", str(self.message.id)),
+                ("MESSAGE_ID", str(self.message.id), PARSE_MODE_NONE),
                 ("MESSAGE_CONTENT", self.rendered_content, PARSE_MODE_NONE),
                 ("EMBEDS", self.embeds, PARSE_MODE_NONE),
                 ("ATTACHMENTS", self.attachments, PARSE_MODE_NONE),
@@ -542,14 +542,14 @@ class MessageConstruct:
                         await discriminator(self.message.author.name, self.message.author.discriminator),
                         PARSE_MODE_NONE,
                     ),
-                    ("USER_ID", str(self.message.author.id)),
-                    ("USER_COLOUR", await self._gather_user_colour(self.message.author)),
+                    ("USER_ID", str(self.message.author.id), PARSE_MODE_NONE),
+                    ("USER_COLOUR", await self._gather_user_colour(self.message.author), PARSE_MODE_NONE),
                     ("USER_ICON", await self._gather_user_icon(self.message.author), PARSE_MODE_NONE),
                     ("NAME", str(html.escape(self.message.author.display_name))),
                     ("BOT_TAG", str(is_bot), PARSE_MODE_NONE),
-                    ("TIMESTAMP", str(self.message_created_at)),
+                    ("TIMESTAMP", str(self.message_created_at), PARSE_MODE_NONE),
                     ("DEFAULT_TIMESTAMP", str(default_timestamp), PARSE_MODE_NONE),
-                    ("MESSAGE_ID", str(self.message.id)),
+                    ("MESSAGE_ID", str(self.message.id), PARSE_MODE_NONE),
                     ("MESSAGE_CONTENT", self.rendered_content, PARSE_MODE_NONE),
                     ("EMBEDS", self.embeds, PARSE_MODE_NONE),
                     ("ATTACHMENTS", self.attachments, PARSE_MODE_NONE),
@@ -566,7 +566,7 @@ class MessageConstruct:
             message_pin,
             [
                 ("PIN_URL", DiscordUtils.pinned_message_icon, PARSE_MODE_NONE),
-                ("USER_COLOUR", await self._gather_user_colour(self.message.author)),
+                ("USER_COLOUR", await self._gather_user_colour(self.message.author), PARSE_MODE_NONE),
                 ("NAME", str(html.escape(self.message.author.display_name))),
                 (
                     "NAME_TAG",
@@ -589,7 +589,7 @@ class MessageConstruct:
             [
                 ("THREAD_URL", DiscordUtils.thread_channel_icon, PARSE_MODE_NONE),
                 ("THREAD_NAME", self.message.content, PARSE_MODE_NONE),
-                ("USER_COLOUR", await self._gather_user_colour(self.message.author)),
+                ("USER_COLOUR", await self._gather_user_colour(self.message.author), PARSE_MODE_NONE),
                 ("NAME", str(html.escape(self.message.author.display_name))),
                 (
                     "NAME_TAG",
@@ -607,14 +607,14 @@ class MessageConstruct:
             message_thread_remove,
             [
                 ("THREAD_URL", DiscordUtils.thread_remove_recipient, PARSE_MODE_NONE),
-                ("USER_COLOUR", await self._gather_user_colour(self.message.author)),
+                ("USER_COLOUR", await self._gather_user_colour(self.message.author), PARSE_MODE_NONE),
                 ("NAME", str(html.escape(self.message.author.display_name))),
                 (
                     "NAME_TAG",
                     await discriminator(self.message.author.name, self.message.author.discriminator),
                     PARSE_MODE_NONE,
                 ),
-                ("RECIPIENT_USER_COLOUR", await self._gather_user_colour(removed_member)),
+                ("RECIPIENT_USER_COLOUR", await self._gather_user_colour(removed_member), PARSE_MODE_NONE),
                 ("RECIPIENT_NAME", str(html.escape(removed_member.display_name))),
                 (
                     "RECIPIENT_NAME_TAG",
@@ -632,14 +632,14 @@ class MessageConstruct:
             message_thread_add,
             [
                 ("THREAD_URL", DiscordUtils.thread_add_recipient, PARSE_MODE_NONE),
-                ("USER_COLOUR", await self._gather_user_colour(self.message.author)),
+                ("USER_COLOUR", await self._gather_user_colour(self.message.author), PARSE_MODE_NONE),
                 ("NAME", str(html.escape(self.message.author.display_name))),
                 (
                     "NAME_TAG",
                     await discriminator(self.message.author.name, self.message.author.discriminator),
                     PARSE_MODE_NONE,
                 ),
-                ("RECIPIENT_USER_COLOUR", await self._gather_user_colour(removed_member)),
+                ("RECIPIENT_USER_COLOUR", await self._gather_user_colour(removed_member), PARSE_MODE_NONE),
                 ("RECIPIENT_NAME", str(html.escape(removed_member.display_name))),
                 (
                     "RECIPIENT_NAME_TAG",
