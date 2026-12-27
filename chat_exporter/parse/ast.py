@@ -269,11 +269,20 @@ class TimeMentionNode(Node):
         )
 
 
+# Keep the block markers here too, including indented list prefixes. Ordinary
+# letters (notably "h") and escaped ampersands need no separate text nodes.
+_MARKER = re.compile(r"[<`*_~|\[\n@#-]|https?://|&(?:lt|gt);")
+
+
 class AstParser:
     def parse(self, text: str) -> List[Node]:
         if not text:
             return []
-        nodes = self._parse_inline(str(text))
+        text = str(text)
+        if not _MARKER.search(text):
+            return [TextNode(text)]
+
+        nodes = self._parse_inline(text)
         nodes = self._merge_text_nodes(nodes)
         nodes = self._merge_quote_nodes(nodes)
         nodes = self._merge_list_nodes(nodes)
@@ -556,33 +565,12 @@ class AstParser:
                     i += len(url)
                     continue
 
-            # Fallback consume characters to next special marker
-            next_special_options = [
-                text.find("<", i + 1),
-                text.find("`", i + 1),
-                text.find("*", i + 1),
-                text.find("_", i + 1),
-                text.find("~", i + 1),
-                text.find("|", i + 1),
-                text.find("[", i + 1),
-                text.find("h", i + 1),
-                text.find("\n", i + 1),
-                text.find("&", i + 1),
-                text.find("#", i + 1),
-                text.find("-", i + 1),
-                text.find("@", i + 1),
-            ]
-            valid_specials = [pos for pos in next_special_options if pos != -1]
-            next_special = min(valid_specials) if valid_specials else n
-
-            if next_special == i:  # rare edge case fallback
-                nodes.append(TextNode(text[i]))
-                i += 1
-            else:
-                raw_text = text[i:next_special]
-                # small mitigation for missing < inside url but we already parse urls
-                nodes.append(TextNode(raw_text))
-                i = next_special
+            # The current character did not start a token. Consume at least
+            # one character and scan only up to the next possible token.
+            marker = _MARKER.search(text, i + 1)
+            next_special = marker.start() if marker else n
+            nodes.append(TextNode(text[i:next_special]))
+            i = next_special
 
         return nodes
 
