@@ -3,7 +3,7 @@ from collections import Counter
 from datetime import timedelta
 from typing import List, Optional
 
-from pytz import timezone
+from pytz import timezone, utc
 
 from chat_exporter.construct.assets import Attachment, AttachmentGrid, Component, Embed, Reaction
 from chat_exporter.construct.attachment_handler import AttachmentHandler
@@ -92,7 +92,7 @@ class MessageConstruct:
         self.message = message
         self.rendered_content = ""
         self.previous_message = previous_message
-        self.pytz_timezone = pytz_timezone
+        self.local_zone = timezone(pytz_timezone) if isinstance(pytz_timezone, str) else pytz_timezone
         self.military_time = military_time
         self.guild = guild
         self.replies = replies
@@ -102,7 +102,9 @@ class MessageConstruct:
         if self.military_time:
             self.time_format = "%A, %e %B %Y %H:%M"
 
-        self.message_created_at, self.message_edited_at = self.set_time()
+        self.local_created_at = self._local_time(message.created_at)
+        self.message_created_at = self.local_created_at.strftime(self.time_format)
+        self.message_edited_at = self._edited_time(message)
         self.meta_data = meta_data
         self.member_cache = member_cache if member_cache is not None else {}
         self.forwarded = False
@@ -223,9 +225,6 @@ class MessageConstruct:
             self.rendered_content = ""
             return
 
-        if self.message_edited_at:
-            self.message_edited_at = _set_edit_at(self.message_edited_at)
-
         snapshots = self.get_message_snapshots()
         if snapshots:
             combined = f"{self.message.content} {' '.join(s.content for s in snapshots if hasattr(s, 'content'))}"
@@ -294,10 +293,7 @@ class MessageConstruct:
 
         content = (message.content or dummy).replace("\n", "").replace("<br>", "")
 
-        _, message_edited_at = self.set_time(message)
-
-        if message_edited_at:
-            message_edited_at = _set_edit_at(message_edited_at)
+        message_edited_at = self._edited_time(message)
 
         avatar_url = message.author.display_avatar if message.author.display_avatar else DiscordUtils.default_avatar
         return await fill_out(
@@ -432,7 +428,7 @@ class MessageConstruct:
         for e in self.message.embeds:
             if self._is_duplicate_image_embed(e, attachment_urls):
                 continue
-            self.embeds += await Embed(e, self.guild, self.pytz_timezone, self.military_time).flow()
+            self.embeds += await Embed(e, self.guild, self.local_zone.zone, self.military_time).flow()
 
         media_group = []
 
@@ -547,14 +543,8 @@ class MessageConstruct:
             if self.reference != "" or self.interaction:
                 followup_symbol = "<div class='chatlog__followup-symbol'></div>"
 
-            time = self.message.created_at
-            if not self.message.created_at.tzinfo:
-                time = timezone("UTC").localize(time)
-
-            if self.military_time:
-                default_timestamp = time.astimezone(timezone(self.pytz_timezone)).strftime("%d-%m-%Y %H:%M")
-            else:
-                default_timestamp = time.astimezone(timezone(self.pytz_timezone)).strftime("%d-%m-%Y %I:%M %p")
+            timestamp_format = "%d-%m-%Y %H:%M" if self.military_time else "%d-%m-%Y %I:%M %p"
+            default_timestamp = self.local_created_at.strftime(timestamp_format)
 
             self.message_html += await fill_out(
                 self.guild,
@@ -705,20 +695,15 @@ class MessageConstruct:
             return f"<img class='chatlog__role-icon' src='{member.top_role.icon}' alt='Role Icon'>"
         return ""
 
-    def set_time(self, message: Optional[discord.Message] = None):
-        message = message if message else self.message
-        created_at_str = self.to_local_time_str(message.created_at)
-        edited_at_str = self.to_local_time_str(message.edited_at) if message.edited_at else ""
+    def _local_time(self, time):
+        if time.tzinfo is None:
+            time = utc.localize(time)
+        return time.astimezone(self.local_zone)
 
-        return created_at_str, edited_at_str
-
-    def to_local_time_str(self, time):
-        if not self.message.created_at.tzinfo:
-            time = timezone("UTC").localize(time)
-
-        local_time = time.astimezone(timezone(self.pytz_timezone))
-
-        return local_time.strftime(self.time_format)
+    def _edited_time(self, message):
+        if not message.edited_at:
+            return ""
+        return _set_edit_at(self._local_time(message.edited_at).strftime(self.time_format))
 
 
 async def gather_messages(
@@ -746,11 +731,12 @@ async def gather_messages(
         messages[0] = message
         messages[0].reference = None
 
+    local_zone = timezone(pytz_timezone) if messages else None
     for message in messages:
         content_html, meta_data = await MessageConstruct(
             message,
             previous_message,
-            pytz_timezone,
+            local_zone,
             military_time,
             guild,
             meta_data,
