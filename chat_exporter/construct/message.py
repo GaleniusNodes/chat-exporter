@@ -206,7 +206,7 @@ class MessageConstruct:
             )
             user_joined_at = self.message.author.joined_at if hasattr(self.message.author, "joined_at") else None
             user_display_name = (
-                f'<div class="meta__display-name">{self.message.author.display_name}</div>'
+                f'<div class="meta__display-name">{html.escape(self.message.author.display_name)}</div>'
                 if self.message.author.display_name != self.message.author.name
                 else ""
             )
