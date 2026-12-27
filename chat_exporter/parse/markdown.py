@@ -7,6 +7,16 @@ from chat_exporter.parse.ast import AstParser
 
 bot: Optional[discord.Client] = None
 
+_CODE_SPANS = re.compile(
+    r'(<div class="pre pre--multiline.*?</div>|<span class="pre pre-inline">.*?</span>)', re.DOTALL
+)
+_CUSTOM_EMOJI = (
+    ("&lt;:", re.compile(r"&lt;:.*?:(\d*)&gt;"), "png"),
+    ("&lt;a:", re.compile(r"&lt;a:.*?:(\d*)&gt;"), "gif"),
+    ("<:", re.compile(r"<:.*?:(\d*)>"), "png"),
+    ("<a:", re.compile(r"<a:.*?:(\d*)>"), "gif"),
+)
+
 
 def pass_bot(_bot):
     # Bot is used to fetch a user who is no longer inside a guild
@@ -78,31 +88,20 @@ class ParseMarkdown:
         self.content = re.sub(p, r"\1", self.content)
 
     async def parse_emoji(self):
-        holder = (
-            [r"&lt;:.*?:(\d*)&gt;", '<img class="emoji emoji--small" src="https://cdn.discordapp.com/emojis/%s.png">'],
-            [r"&lt;a:.*?:(\d*)&gt;", '<img class="emoji emoji--small" src="https://cdn.discordapp.com/emojis/%s.gif">'],
-            [r"<:.*?:(\d*)>", '<img class="emoji emoji--small" src="https://cdn.discordapp.com/emojis/%s.png">'],
-            [r"<a:.*?:(\d*)>", '<img class="emoji emoji--small" src="https://cdn.discordapp.com/emojis/%s.gif">'],
-        )
+        if self.content.isascii() and not any(prefix in self.content for prefix, _, _ in _CUSTOM_EMOJI):
+            return
 
-        shield_blocks = []
-        def repl(match):
-            shield_blocks.append(match.group(0))
-            return f"{{{{SHIELD_{len(shield_blocks) - 1}}}}}"
-        self.content = re.sub(r'<div class="pre pre--multiline.*?</div>', repl, self.content, flags=re.DOTALL)
-        self.content = re.sub(r'<span class="pre pre-inline">.*?</span>', repl, self.content, flags=re.DOTALL)
-
-        self.content = await convert_emoji([word for word in self.content])
-
-        for p, r in holder:
-
-            def make_repl(template):
-                def repl(match):
-                    return template % match.group(1)
-
-                return repl
-
-            self.content = re.sub(p, make_repl(r), self.content)
-
-        for i, block in enumerate(shield_blocks):
-            self.content = self.content.replace(f"{{{{SHIELD_{i}}}}}", block)
+        # Captured code spans occupy the odd slots and pass through untouched.
+        parts = _CODE_SPANS.split(self.content)
+        for i in range(0, len(parts), 2):
+            text = parts[i]
+            if not text.isascii():
+                text = await convert_emoji(text)
+            for prefix, pattern, extension in _CUSTOM_EMOJI:
+                if prefix in text:
+                    text = pattern.sub(
+                        rf'<img class="emoji emoji--small" src="https://cdn.discordapp.com/emojis/\g<1>.{extension}">',
+                        text,
+                    )
+            parts[i] = text
+        self.content = "".join(parts)

@@ -1,5 +1,4 @@
 import html
-import re
 import traceback
 from datetime import datetime
 from typing import Any, List, Mapping, Optional, Union
@@ -18,9 +17,10 @@ from chat_exporter.branding import (
 from chat_exporter.construct.assets.component import Component
 from chat_exporter.construct.attachment_handler import AttachmentHandler
 from chat_exporter.construct.message import gather_messages
-from chat_exporter.ext.cache import clear_cache
+from chat_exporter.ext.cache import cache_scope
 from chat_exporter.ext.discord_import import discord
 from chat_exporter.ext.discord_utils import DiscordUtils
+from chat_exporter.ext.emoji_convert import emoji_session
 from chat_exporter.ext.html_generator import (
     PARSE_MODE_HTML_SAFE,
     PARSE_MODE_NONE,
@@ -55,7 +55,7 @@ class TranscriptDAO:
     ):
         self.channel = channel
         self.messages = messages
-        self.limit = int(limit) if limit else None
+        self.limit = int(limit) if limit is not None else None
         self.military_time = military_time
         self.fancy_times = fancy_times
         self.before = before
@@ -73,15 +73,15 @@ class TranscriptDAO:
             pass_bot(bot)
 
     async def build_transcript(self):
-        message_html, meta_data = await gather_messages(
-            self.messages, self.channel.guild, self.pytz_timezone, self.military_time, self.attachment_handler
-        )
-        await self.export_transcript(message_html, meta_data)
-        clear_cache()
+        with cache_scope():
+            message_html, meta_data = await gather_messages(
+                self.messages, self.channel.guild, self.pytz_timezone, self.military_time, self.attachment_handler
+            )
+            await self.export_transcript(message_html, meta_data)
         Component.menu_div_id = 0
         return self
 
-    async def export_transcript(self, message_html: str, meta_data: str):
+    async def export_transcript(self, message_html: str, meta_data: dict):
         guild_icon = (
             self.channel.guild.icon
             if (self.channel.guild.icon and len(self.channel.guild.icon) > 2)
@@ -97,35 +97,33 @@ class TranscriptDAO:
             time_now = datetime.now(timezone).strftime("%e %B %Y at %I:%M:%S %p (%Z)")
 
         meta_data_html_chunks: List[str] = []
-        for data in meta_data:
-            creation_time = meta_data[int(data)][1].astimezone(timezone).strftime("%b %d, %Y")
-            joined_time = (
-                meta_data[int(data)][5].astimezone(timezone).strftime("%b %d, %Y")
-                if meta_data[int(data)][5]
-                else "Unknown"
-            )
+        for user_id, details in meta_data.items():
+            user, created_at, bot, avatar, count, joined_at, display = details
+            creation_time = created_at.astimezone(timezone).strftime("%b %d, %Y")
+            joined_time = joined_at.astimezone(timezone).strftime("%b %d, %Y") if joined_at else "Unknown"
 
-            pattern = r"^#\d{4}"
-            discrim = str(meta_data[int(data)][0][-5:])
-            user = str(meta_data[int(data)][0])
+            discrim = ""
+            if len(user) >= 5 and user[-5] == "#" and user[-4:].isdecimal():
+                user, discrim = user[:-5], user[-5:]
 
+            member_id = str(user_id)
             meta_data_html_chunks.append(
                 await fill_out(
                     self.channel.guild,
                     meta_data_temp,
                     [
-                        ("USER_ID", str(data), PARSE_MODE_NONE),
-                        ("USERNAME", user[:-5] if re.match(pattern, discrim) else user, PARSE_MODE_NONE),
-                        ("DISCRIMINATOR", discrim if re.match(pattern, discrim) else ""),
-                        ("BOT", str(meta_data[int(data)][2]), PARSE_MODE_NONE),
-                        ("CREATED_AT", str(creation_time), PARSE_MODE_NONE),
-                        ("JOINED_AT", str(joined_time), PARSE_MODE_NONE),
+                        ("USER_ID", member_id, PARSE_MODE_NONE),
+                        ("USERNAME", html.escape(user), PARSE_MODE_NONE),
+                        ("DISCRIMINATOR", discrim, PARSE_MODE_NONE),
+                        ("BOT", bot, PARSE_MODE_NONE),
+                        ("CREATED_AT", creation_time, PARSE_MODE_NONE),
+                        ("JOINED_AT", joined_time, PARSE_MODE_NONE),
                         ("GUILD_ICON", str(guild_icon), PARSE_MODE_NONE),
-                        ("DISCORD_ICON", str(DiscordUtils.logo), PARSE_MODE_NONE),
-                        ("MEMBER_ID", str(data), PARSE_MODE_NONE),
-                        ("USER_AVATAR", str(meta_data[int(data)][3]), PARSE_MODE_NONE),
-                        ("DISPLAY", str(meta_data[int(data)][6]), PARSE_MODE_NONE),
-                        ("MESSAGE_COUNT", str(meta_data[int(data)][4]), PARSE_MODE_NONE),
+                        ("DISCORD_ICON", DiscordUtils.logo, PARSE_MODE_NONE),
+                        ("MEMBER_ID", member_id, PARSE_MODE_NONE),
+                        ("USER_AVATAR", html.escape(str(avatar)), PARSE_MODE_NONE),
+                        ("DISPLAY", display, PARSE_MODE_NONE),
+                        ("MESSAGE_COUNT", str(count), PARSE_MODE_NONE),
                     ],
                 )
             )
@@ -148,7 +146,7 @@ class TranscriptDAO:
             )
 
         limit = "start"
-        if self.limit:
+        if self.limit is not None:
             limit = f"latest {self.limit} messages"
 
         subject = await fill_out(
@@ -230,7 +228,14 @@ class TranscriptDAO:
 
 class Transcript(TranscriptDAO):
     async def export(self):
-        if not self.messages:
+        # Only history exports have no selection. An explicitly empty selection
+        # must never expand into a request for the entire channel.
+        if self.messages is not None:
+            if not self.after:
+                self.messages = self.messages[::-1]
+        elif self.limit == 0:
+            self.messages = []
+        else:
             self.messages = [
                 message
                 async for message in self.channel.history(
@@ -239,12 +244,12 @@ class Transcript(TranscriptDAO):
                     after=self.after,
                 )
             ]
-
-        if not self.after:
-            self.messages.reverse()
+            if not self.after:
+                self.messages.reverse()
 
         try:
-            return await super().build_transcript()
+            async with emoji_session():
+                return await super().build_transcript()
         except Exception:
             self.html = "Whoops! Something went wrong..."
             traceback.print_exc()

@@ -1,12 +1,12 @@
 import html
+from collections import Counter
 from datetime import timedelta
 from typing import List, Optional
 
-from pytz import timezone
+from pytz import timezone, utc
 
 from chat_exporter.construct.assets import Attachment, AttachmentGrid, Component, Embed, Reaction
 from chat_exporter.construct.attachment_handler import AttachmentHandler
-from chat_exporter.ext.cache import cache
 from chat_exporter.ext.discord_import import discord
 from chat_exporter.ext.discord_utils import DiscordUtils
 from chat_exporter.ext.discriminator import discriminator
@@ -45,6 +45,25 @@ def _set_edit_at(message_edited_at):
     return f'<span class="chatlog__reference-edited-timestamp" data-timestamp="{message_edited_at}">(edited)</span>'
 
 
+class _ReplyIndex:
+    def __init__(self, messages):
+        targets = Counter(m.reference.message_id for m in messages if m.reference)
+        self.local = {m.id: m for m in messages if m.id in targets} if targets else {}
+        # A one-off preview is already part of the output. Only keep another
+        # reference to its HTML when a later message could reuse it.
+        self.repeated = {target for target, count in targets.items() if count > 1}
+        self.previews = {}
+
+    async def resolve(self, channel, reference):
+        target_id = reference.message_id
+        if target_id in self.local:
+            return self.local[target_id]
+        resolved = getattr(reference, "resolved", None)
+        if isinstance(resolved, discord.Message) and resolved.id == target_id and resolved.channel.id == channel.id:
+            return resolved
+        return await channel.fetch_message(target_id)
+
+
 class MessageConstruct:
     message_html: str = ""
 
@@ -66,23 +85,28 @@ class MessageConstruct:
         military_time: bool,
         guild: discord.Guild,
         meta_data: dict,
-        message_dict: dict,
+        replies: _ReplyIndex,
         attachment_handler: Optional[AttachmentHandler],
+        member_cache: Optional[dict] = None,
     ):
         self.message = message
         self.rendered_content = ""
         self.previous_message = previous_message
-        self.pytz_timezone = pytz_timezone
+        self.local_zone = timezone(pytz_timezone) if isinstance(pytz_timezone, str) else pytz_timezone
         self.military_time = military_time
         self.guild = guild
-        self.message_dict = message_dict
+        self.replies = replies
+        self.reference = ""
         self.attachment_handler = attachment_handler
         self.time_format = "%A, %e %B %Y %I:%M %p"
         if self.military_time:
             self.time_format = "%A, %e %B %Y %H:%M"
 
-        self.message_created_at, self.message_edited_at = self.set_time()
+        self.local_created_at = self._local_time(message.created_at)
+        self.message_created_at = self.local_created_at.strftime(self.time_format)
+        self.message_edited_at = self._edited_time(message)
         self.meta_data = meta_data
+        self.member_cache = member_cache if member_cache is not None else {}
         self.forwarded = False
 
     def get_message_snapshots(self):
@@ -182,7 +206,7 @@ class MessageConstruct:
             )
             user_joined_at = self.message.author.joined_at if hasattr(self.message.author, "joined_at") else None
             user_display_name = (
-                f'<div class="meta__display-name">{self.message.author.display_name}</div>'
+                f'<div class="meta__display-name">{html.escape(self.message.author.display_name)}</div>'
                 if self.message.author.display_name != self.message.author.name
                 else ""
             )
@@ -200,9 +224,6 @@ class MessageConstruct:
         if not self.message.content and not self.get_message_snapshots():
             self.rendered_content = ""
             return
-
-        if self.message_edited_at:
-            self.message_edited_at = _set_edit_at(self.message_edited_at)
 
         snapshots = self.get_message_snapshots()
         if snapshots:
@@ -224,24 +245,33 @@ class MessageConstruct:
         )
 
     async def build_reference(self):
-        if not self.message.reference:
-            self.message.reference = ""
+        reference = self.message.reference
+        if not reference or reference.message_id is None:
             return
 
-        message: discord.Message = self.message_dict.get(self.message.reference.message_id)
-
-        if not message:
+        target_id = reference.message_id
+        key = (self.message.channel.id, target_id)
+        if key in self.replies.previews:
+            preview = self.replies.previews[key]
+        else:
             try:
-                message: discord.Message = await self.message.channel.fetch_message(self.message.reference.message_id)
-            except (discord.NotFound, discord.HTTPException) as e:
-                self.message.reference = ""
-                if self.forwarded:
-                    self.message.reference = ""
-                    return
-                if isinstance(e, discord.NotFound):
-                    self.message.reference = message_reference_unknown
+                message = await self.replies.resolve(self.message.channel, reference)
+            except discord.NotFound:
+                message = None
+            except discord.HTTPException:
+                # Transient failures should not suppress later retries.
                 return
 
+            preview = await self._render_reference(message) if message is not None else None
+            if target_id in self.replies.repeated:
+                self.replies.previews[key] = preview
+
+        if preview is not None:
+            self.reference = preview
+        elif not self.forwarded:
+            self.reference = message_reference_unknown
+
+    async def _render_reference(self, message):
         is_bot = _gather_user_bot(message.author)
         user_colour = await self._gather_user_colour(message.author)
 
@@ -261,16 +291,12 @@ class MessageConstruct:
             icon = DiscordUtils.interaction_command_icon
             dummy = "Click to see command"
 
-        if not message.content:
-            message.content = dummy
+        content = (message.content or dummy).replace("\n", "").replace("<br>", "")
 
-        _, message_edited_at = self.set_time(message)
-
-        if message_edited_at:
-            message_edited_at = _set_edit_at(message_edited_at)
+        message_edited_at = self._edited_time(message)
 
         avatar_url = message.author.display_avatar if message.author.display_avatar else DiscordUtils.default_avatar
-        self.message.reference = await fill_out(
+        return await fill_out(
             self.guild,
             message_reference,
             [
@@ -279,11 +305,11 @@ class MessageConstruct:
                 ("NAME_TAG", await discriminator(message.author.name, message.author.discriminator), PARSE_MODE_NONE),
                 ("NAME", str(html.escape(message.author.display_name))),
                 ("USER_COLOUR", user_colour, PARSE_MODE_NONE),
-                ("CONTENT", message.content.replace("\n", "").replace("<br>", ""), PARSE_MODE_REFERENCE),
+                ("CONTENT", html.escape(content), PARSE_MODE_REFERENCE),
                 ("EDIT", message_edited_at, PARSE_MODE_NONE),
                 ("ICON", icon, PARSE_MODE_NONE),
                 ("USER_ID", str(message.author.id), PARSE_MODE_NONE),
-                ("MESSAGE_ID", str(self.message.reference.message_id), PARSE_MODE_NONE),
+                ("MESSAGE_ID", str(message.id), PARSE_MODE_NONE),
             ],
         )
 
@@ -333,7 +359,7 @@ class MessageConstruct:
             for snapshot in self.get_message_snapshots():
                 if hasattr(snapshot, "stickers") and snapshot.stickers and hasattr(snapshot.stickers[0], "url"):
                     sticker_image_url = snapshot.stickers[0].url
-                    self.message.reference = ""
+                    self.reference = ""
                     break
 
         if not sticker_image_url:
@@ -391,7 +417,7 @@ class MessageConstruct:
             if hasattr(snapshot, "embeds"):
                 for se in snapshot.embeds:
                     self.forwarded_embeds += await Embed(se, self.guild).flow()
-                    self.message.reference = ""
+                    self.reference = ""
 
         for a in self.message.attachments:
             if self.attachment_handler and isinstance(self.attachment_handler, AttachmentHandler):
@@ -402,7 +428,7 @@ class MessageConstruct:
         for e in self.message.embeds:
             if self._is_duplicate_image_embed(e, attachment_urls):
                 continue
-            self.embeds += await Embed(e, self.guild, self.pytz_timezone, self.military_time).flow()
+            self.embeds += await Embed(e, self.guild, self.local_zone.zone, self.military_time).flow()
 
         media_group = []
 
@@ -435,7 +461,7 @@ class MessageConstruct:
                     if self.attachment_handler:
                         sa = await self.attachment_handler.process_asset(sa)
                     self.attachments += await Attachment(sa, self.guild).flow()
-                    self.message.reference = ""
+                    self.reference = ""
 
         for c in self.message.components:
             self.components += await Component(c, self.guild, self.message.attachments).flow()
@@ -444,7 +470,7 @@ class MessageConstruct:
             if hasattr(snapshot, "components"):
                 for ac in snapshot.components:
                     self.components += await Component(ac, self.guild).flow()
-                    self.message.reference = ""
+                    self.reference = ""
 
         for r in self.message.reactions:
             self.reactions += await Reaction(r, self.guild).flow()
@@ -475,7 +501,7 @@ class MessageConstruct:
             self.guild,
             message_body,
             [
-                ("MESSAGE_ID", str(self.message.id)),
+                ("MESSAGE_ID", str(self.message.id), PARSE_MODE_NONE),
                 ("MESSAGE_CONTENT", self.rendered_content, PARSE_MODE_NONE),
                 ("EMBEDS", self.embeds, PARSE_MODE_NONE),
                 ("ATTACHMENTS", self.attachments, PARSE_MODE_NONE),
@@ -491,7 +517,7 @@ class MessageConstruct:
     def _generate_message_divider_check(self):
         return bool(
             self.previous_message is None
-            or self.message.reference != ""
+            or self.reference != ""
             or self.previous_message.type is not discord.MessageType.default
             or self.interaction != ""
             or self.previous_message.author.id != self.message.author.id
@@ -514,42 +540,32 @@ class MessageConstruct:
             if not avatar_url:
                 avatar_url = DiscordUtils.default_avatar
 
-            if self.message.reference != "" or self.interaction:
+            if self.reference != "" or self.interaction:
                 followup_symbol = "<div class='chatlog__followup-symbol'></div>"
 
-            time = self.message.created_at
-            if not self.message.created_at.tzinfo:
-                time = timezone("UTC").localize(time)
-
-            if self.military_time:
-                default_timestamp = time.astimezone(timezone(self.pytz_timezone)).strftime("%d-%m-%Y %H:%M")
-            else:
-                default_timestamp = time.astimezone(timezone(self.pytz_timezone)).strftime("%d-%m-%Y %I:%M %p")
+            timestamp_format = "%d-%m-%Y %H:%M" if self.military_time else "%d-%m-%Y %I:%M %p"
+            default_timestamp = self.local_created_at.strftime(timestamp_format)
 
             self.message_html += await fill_out(
                 self.guild,
                 start_message,
                 [
                     ("REFERENCE_SYMBOL", followup_symbol, PARSE_MODE_NONE),
-                    (
-                        "REFERENCE",
-                        self.message.reference if self.message.reference else self.interaction,
-                        PARSE_MODE_NONE,
-                    ),
+                    ("REFERENCE", self.reference or self.interaction, PARSE_MODE_NONE),
                     ("AVATAR_URL", str(avatar_url), PARSE_MODE_NONE),
                     (
                         "NAME_TAG",
                         await discriminator(self.message.author.name, self.message.author.discriminator),
                         PARSE_MODE_NONE,
                     ),
-                    ("USER_ID", str(self.message.author.id)),
-                    ("USER_COLOUR", await self._gather_user_colour(self.message.author)),
+                    ("USER_ID", str(self.message.author.id), PARSE_MODE_NONE),
+                    ("USER_COLOUR", await self._gather_user_colour(self.message.author), PARSE_MODE_NONE),
                     ("USER_ICON", await self._gather_user_icon(self.message.author), PARSE_MODE_NONE),
                     ("NAME", str(html.escape(self.message.author.display_name))),
                     ("BOT_TAG", str(is_bot), PARSE_MODE_NONE),
-                    ("TIMESTAMP", str(self.message_created_at)),
+                    ("TIMESTAMP", str(self.message_created_at), PARSE_MODE_NONE),
                     ("DEFAULT_TIMESTAMP", str(default_timestamp), PARSE_MODE_NONE),
-                    ("MESSAGE_ID", str(self.message.id)),
+                    ("MESSAGE_ID", str(self.message.id), PARSE_MODE_NONE),
                     ("MESSAGE_CONTENT", self.rendered_content, PARSE_MODE_NONE),
                     ("EMBEDS", self.embeds, PARSE_MODE_NONE),
                     ("ATTACHMENTS", self.attachments, PARSE_MODE_NONE),
@@ -566,7 +582,7 @@ class MessageConstruct:
             message_pin,
             [
                 ("PIN_URL", DiscordUtils.pinned_message_icon, PARSE_MODE_NONE),
-                ("USER_COLOUR", await self._gather_user_colour(self.message.author)),
+                ("USER_COLOUR", await self._gather_user_colour(self.message.author), PARSE_MODE_NONE),
                 ("NAME", str(html.escape(self.message.author.display_name))),
                 (
                     "NAME_TAG",
@@ -589,7 +605,7 @@ class MessageConstruct:
             [
                 ("THREAD_URL", DiscordUtils.thread_channel_icon, PARSE_MODE_NONE),
                 ("THREAD_NAME", self.message.content, PARSE_MODE_NONE),
-                ("USER_COLOUR", await self._gather_user_colour(self.message.author)),
+                ("USER_COLOUR", await self._gather_user_colour(self.message.author), PARSE_MODE_NONE),
                 ("NAME", str(html.escape(self.message.author.display_name))),
                 (
                     "NAME_TAG",
@@ -607,14 +623,14 @@ class MessageConstruct:
             message_thread_remove,
             [
                 ("THREAD_URL", DiscordUtils.thread_remove_recipient, PARSE_MODE_NONE),
-                ("USER_COLOUR", await self._gather_user_colour(self.message.author)),
+                ("USER_COLOUR", await self._gather_user_colour(self.message.author), PARSE_MODE_NONE),
                 ("NAME", str(html.escape(self.message.author.display_name))),
                 (
                     "NAME_TAG",
                     await discriminator(self.message.author.name, self.message.author.discriminator),
                     PARSE_MODE_NONE,
                 ),
-                ("RECIPIENT_USER_COLOUR", await self._gather_user_colour(removed_member)),
+                ("RECIPIENT_USER_COLOUR", await self._gather_user_colour(removed_member), PARSE_MODE_NONE),
                 ("RECIPIENT_NAME", str(html.escape(removed_member.display_name))),
                 (
                     "RECIPIENT_NAME_TAG",
@@ -632,14 +648,14 @@ class MessageConstruct:
             message_thread_add,
             [
                 ("THREAD_URL", DiscordUtils.thread_add_recipient, PARSE_MODE_NONE),
-                ("USER_COLOUR", await self._gather_user_colour(self.message.author)),
+                ("USER_COLOUR", await self._gather_user_colour(self.message.author), PARSE_MODE_NONE),
                 ("NAME", str(html.escape(self.message.author.display_name))),
                 (
                     "NAME_TAG",
                     await discriminator(self.message.author.name, self.message.author.discriminator),
                     PARSE_MODE_NONE,
                 ),
-                ("RECIPIENT_USER_COLOUR", await self._gather_user_colour(removed_member)),
+                ("RECIPIENT_USER_COLOUR", await self._gather_user_colour(removed_member), PARSE_MODE_NONE),
                 ("RECIPIENT_NAME", str(html.escape(removed_member.display_name))),
                 (
                     "RECIPIENT_NAME_TAG",
@@ -650,17 +666,17 @@ class MessageConstruct:
             ],
         )
 
-    @cache()
     async def _gather_member(self, author: discord.Member):
-        member = self.guild.get_member(author.id)
-
-        if member:
-            return member
-
-        try:
-            return await self.guild.fetch_member(author.id)
-        except Exception:
-            return None
+        user_id = author.id
+        if user_id not in self.member_cache:
+            member = self.guild.get_member(user_id)
+            if not member:
+                try:
+                    member = await self.guild.fetch_member(user_id)
+                except Exception:
+                    member = None
+            self.member_cache[user_id] = member
+        return self.member_cache[user_id]
 
     async def _gather_user_colour(self, author: discord.Member):
         member = await self._gather_member(author)
@@ -679,20 +695,15 @@ class MessageConstruct:
             return f"<img class='chatlog__role-icon' src='{member.top_role.icon}' alt='Role Icon'>"
         return ""
 
-    def set_time(self, message: Optional[discord.Message] = None):
-        message = message if message else self.message
-        created_at_str = self.to_local_time_str(message.created_at)
-        edited_at_str = self.to_local_time_str(message.edited_at) if message.edited_at else ""
+    def _local_time(self, time):
+        if time.tzinfo is None:
+            time = utc.localize(time)
+        return time.astimezone(self.local_zone)
 
-        return created_at_str, edited_at_str
-
-    def to_local_time_str(self, time):
-        if not self.message.created_at.tzinfo:
-            time = timezone("UTC").localize(time)
-
-        local_time = time.astimezone(timezone(self.pytz_timezone))
-
-        return local_time.strftime(self.time_format)
+    def _edited_time(self, message):
+        if not message.edited_at:
+            return ""
+        return _set_edit_at(self._local_time(message.edited_at).strftime(self.time_format))
 
 
 async def gather_messages(
@@ -702,11 +713,13 @@ async def gather_messages(
     military_time,
     attachment_handler: Optional[AttachmentHandler],
 ) -> (str, dict):
+    # Member IDs are stable across author instances, but roles are guild-specific.
+    member_cache = {}
     message_html_chunks: List[str] = []
     meta_data: dict = {}
     previous_message: Optional[discord.Message] = None
 
-    message_dict = {message.id: message for message in messages}
+    replies = _ReplyIndex(messages)
 
     if messages and "thread" in str(messages[0].channel.type) and messages[0].reference:
         channel = guild.get_channel(messages[0].reference.channel_id)
@@ -718,16 +731,18 @@ async def gather_messages(
         messages[0] = message
         messages[0].reference = None
 
+    local_zone = timezone(pytz_timezone) if messages else None
     for message in messages:
         content_html, meta_data = await MessageConstruct(
             message,
             previous_message,
-            pytz_timezone,
+            local_zone,
             military_time,
             guild,
             meta_data,
-            message_dict,
+            replies,
             attachment_handler,
+            member_cache=member_cache,
         ).construct_message()
 
         message_html_chunks.append(content_html)

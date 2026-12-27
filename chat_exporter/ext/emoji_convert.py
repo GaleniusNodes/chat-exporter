@@ -30,6 +30,8 @@
 # Github: https://github.com/glasnt/emojificate                                  #
 ##################################################################################
 import unicodedata
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
 import aiohttp
 import emoji
@@ -40,12 +42,42 @@ from chat_exporter.ext.cache import cache
 cdn_fmt = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/72x72/{codepoint}.png"
 
 
+_session_factory = ContextVar("emoji_session_factory", default=None)
+
+
+@asynccontextmanager
+async def emoji_session():
+    """Open one HTTP session on first use and close it with the export."""
+    session = None
+
+    def get_session():
+        nonlocal session
+        if session is None:
+            session = aiohttp.ClientSession()
+        return session
+
+    token = _session_factory.set(get_session)
+    try:
+        yield
+    finally:
+        _session_factory.reset(token)
+        if session is not None:
+            await session.close()
+
+
+async def _check_source(session, src):
+    async with session.get(src) as resp:
+        return resp.status == 200
+
+
 @cache()
 async def valid_src(src):
     try:
+        get_session = _session_factory.get()
+        if get_session is not None:
+            return await _check_source(get_session(), src)
         async with aiohttp.ClientSession() as session:
-            async with session.get(src) as resp:
-                return resp.status == 200
+            return await _check_source(session, src)
     except aiohttp.ClientConnectorError:
         return False
 
@@ -85,5 +117,5 @@ async def convert(char):
 async def convert_emoji(string):
     x = []
     for ch in graphemes(string):
-        x.append(await convert(ch))
+        x.append(ch if ch.isascii() else await convert(ch))
     return "".join(x)
