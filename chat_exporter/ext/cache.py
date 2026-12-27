@@ -1,60 +1,54 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
-from typing import Any, Dict, Tuple
 
 _internal_cache: dict = {}
+_active_cache = ContextVar("chat_exporter_cache", default=_internal_cache)
 
 
-def _wrap_and_store_coroutine(cache, key, coro):
-    async def func():
-        value = await coro
-        cache[key] = value
-        return value
-
-    return func()
-
-
-def _wrap_new_coroutine(value):
-    async def new_coroutine():
-        return value
-
-    return new_coroutine()
+@contextmanager
+def cache_scope():
+    """Give one transcript its own cache, including across awaits."""
+    entries = {}
+    token = _active_cache.set(entries)
+    try:
+        yield
+    finally:
+        _active_cache.reset(token)
+        entries.clear()
 
 
 def clear_cache():
-    _internal_cache.clear()
+    _active_cache.get().clear()
+
+
+def _argument_key(value):
+    # Share results across renderer instances with the default object repr.
+    cls = type(value)
+    return cls if cls.__repr__ is object.__repr__ else repr(value)
 
 
 def cache():
     def decorator(func):
-        def _make_key(args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> str:
-            def _true_repr(o):
-                if o.__class__.__repr__ is object.__repr__:
-                    # this is how MessageConstruct can retain
-                    # caching across multiple instances
-                    return f"<{o.__class__.__module__}.{o.__class__.__name__}>"
-                return repr(o)
-
-            key = [f"{func.__module__}.{func.__name__}"]
-            key.extend(_true_repr(o) for o in args)
-            for k, v in kwargs.items():
-                key.append(_true_repr(k))
-                key.append(_true_repr(v))
-
-            return ":".join(key)
-
         @wraps(func)
-        def wrapper(*args, **kwargs):
-            key = _make_key(args, kwargs)
-            try:
-                value = _internal_cache[key]
-            except KeyError:
-                value = func(*args, **kwargs)
-                return _wrap_and_store_coroutine(_internal_cache, key, value)
+        async def wrapper(*args, **kwargs):
+            entries = _active_cache.get()
+            if len(args) == 1 and isinstance(args[0], str) and not kwargs:
+                # The emoji URL is already a hashable, unambiguous key.
+                key = (func, args[0])
             else:
-                return _wrap_new_coroutine(value)
+                key = (
+                    func,
+                    tuple(map(_argument_key, args)),
+                    tuple((k, _argument_key(v)) for k, v in kwargs.items()),
+                )
+
+            if key not in entries:
+                entries[key] = await func(*args, **kwargs)
+            return entries[key]
 
         wrapper.cache = _internal_cache
-        wrapper.clear_cache = _internal_cache.clear()
+        wrapper.clear_cache = clear_cache
         return wrapper
 
     return decorator
