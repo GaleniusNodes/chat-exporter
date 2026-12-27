@@ -21,6 +21,7 @@ from chat_exporter.construct.message import gather_messages
 from chat_exporter.ext.cache import cache_scope
 from chat_exporter.ext.discord_import import discord
 from chat_exporter.ext.discord_utils import DiscordUtils
+from chat_exporter.ext.emoji_convert import emoji_session
 from chat_exporter.ext.html_generator import (
     PARSE_MODE_HTML_SAFE,
     PARSE_MODE_NONE,
@@ -250,7 +251,8 @@ class Transcript(TranscriptDAO):
                 self.messages.reverse()
 
         try:
-            return await super().build_transcript()
+            async with emoji_session():
+                return await super().build_transcript()
         except Exception:
             self.html = "Whoops! Something went wrong..."
             traceback.print_exc()
