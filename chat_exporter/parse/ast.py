@@ -232,6 +232,33 @@ class SlashCommandNode(Node):
         return f'<span class="mention" title="{self.name}">/{self.name}</span>'
 
 
+def _mention_pattern(start, ampersand, end):
+    return re.compile(
+        start
+        + r"(?:#(?P<channel>[0-9]+)"
+        + r"|@" + ampersand + r"(?P<role>[0-9]+)"
+        + r"|@!?(?P<member>[0-9]+)"
+        + r"|/(?P<command>\w+(?: \w*)?):[0-9]+"
+        + r"|t:(?P<timestamp>[0-9]{1,13})(?::(?P<format>[tTdDfFR]))?)"
+        + end
+    )
+
+
+_RAW_MENTION = _mention_pattern("<", "&", ">")
+_ESCAPED_MENTION = _mention_pattern("&lt;", "&amp;", "&gt;")
+_HTML_TAG = re.compile(r"<[^>]+>")
+_TIME_FORMATS = {
+    "t": "%H:%M",
+    "T": "%T",
+    "d": "%d/%m/%Y",
+    "D": "%e %B %Y",
+    "f": "%e %B %Y %H:%M",
+    "F": "%A, %e %B %Y %H:%M",
+    "R": "%e %B %Y %H:%M",
+    None: "%e %B %Y %H:%M",
+}
+
+
 class TimeMentionNode(Node):
     CYCLE_SECONDS = 12_622_780_800
 
@@ -294,78 +321,31 @@ class AstParser:
         n = len(text)
 
         while i < n:
-            # Check HTML and Mentions
-            if text[i] == "<" or (text[i : i + 4] == "&lt;"):
-                is_escaped = text[i] == "&"
-
-                # Channel
-                chan_match = re.match(r"&lt;#([0-9]+)&gt;" if is_escaped else r"<#([0-9]+)>", text[i:])
-                if chan_match:
-                    nodes.append(ChannelMentionNode(int(chan_match.group(1))))
-                    i += len(chan_match.group(0))
+            # Match at the cursor without copying the rest of the message.
+            if text[i] == "<" or text.startswith("&lt;", i):
+                pattern = _RAW_MENTION if text[i] == "<" else _ESCAPED_MENTION
+                mention = pattern.match(text, i)
+                if mention:
+                    if mention["channel"]:
+                        nodes.append(ChannelMentionNode(int(mention["channel"])))
+                    elif mention["role"]:
+                        nodes.append(RoleMentionNode(int(mention["role"])))
+                    elif mention["member"]:
+                        nodes.append(UserMentionNode(int(mention["member"])))
+                    elif mention["command"]:
+                        nodes.append(SlashCommandNode(mention["command"]))
+                    else:
+                        nodes.append(
+                            TimeMentionNode(int(mention["timestamp"]), _TIME_FORMATS[mention["format"]], mention[0])
+                        )
+                    i = mention.end()
                     continue
 
-                # Role
-                role_match = re.match(r"&lt;@&amp;([0-9]+)&gt;" if is_escaped else r"<@&([0-9]+)>", text[i:])
-                if role_match:
-                    nodes.append(RoleMentionNode(int(role_match.group(1))))
-                    i += len(role_match.group(0))
-                    continue
-
-                # Member
-                mem_match = re.match(r"&lt;@!?([0-9]+)&gt;" if is_escaped else r"<@!?([0-9]+)>", text[i:])
-                if mem_match:
-                    nodes.append(UserMentionNode(int(mem_match.group(1))))
-                    i += len(mem_match.group(0))
-                    continue
-
-                # Slash Command
-                slash_match = re.match(
-                    r"&lt;\/([\w]+ ?[\w]*):[0-9]+&gt;" if is_escaped else r"<\/([\w]+ ?[\w]*):[0-9]+>",
-                    text[i:],
-                )
-                if slash_match:
-                    nodes.append(SlashCommandNode(slash_match.group(1)))
-                    i += len(slash_match.group(0))
-                    continue
-
-                # Time
-                time_patterns = [
-                    [r"&lt;t:([0-9]{1,13}):t&gt;", "%H:%M"],
-                    [r"&lt;t:([0-9]{1,13}):T&gt;", "%T"],
-                    [r"&lt;t:([0-9]{1,13}):d&gt;", "%d/%m/%Y"],
-                    [r"&lt;t:([0-9]{1,13}):D&gt;", "%e %B %Y"],
-                    [r"&lt;t:([0-9]{1,13}):f&gt;", "%e %B %Y %H:%M"],
-                    [r"&lt;t:([0-9]{1,13}):F&gt;", "%A, %e %B %Y %H:%M"],
-                    [r"&lt;t:([0-9]{1,13}):R&gt;", "%e %B %Y %H:%M"],
-                    [r"&lt;t:([0-9]{1,13})&gt;", "%e %B %Y %H:%M"],
-                ] if is_escaped else [
-                    [r"<t:([0-9]{1,13}):t>", "%H:%M"],
-                    [r"<t:([0-9]{1,13}):T>", "%T"],
-                    [r"<t:([0-9]{1,13}):d>", "%d/%m/%Y"],
-                    [r"<t:([0-9]{1,13}):D>", "%e %B %Y"],
-                    [r"<t:([0-9]{1,13}):f>", "%e %B %Y %H:%M"],
-                    [r"<t:([0-9]{1,13}):F>", "%A, %e %B %Y %H:%M"],
-                    [r"<t:([0-9]{1,13}):R>", "%e %B %Y %H:%M"],
-                    [r"<t:([0-9]{1,13})>", "%e %B %Y %H:%M"],
-                ]
-                time_found = False
-                for pattern, strf in time_patterns:
-                    t_match = re.match(pattern, text[i:])
-                    if t_match:
-                        nodes.append(TimeMentionNode(int(t_match.group(1)), strf, t_match.group(0)))
-                        i += len(t_match.group(0))
-                        time_found = True
-                        break
-                if time_found:
-                    continue
-
-                # HTML fallback
                 if text[i] == "<":
-                    tag_match = re.match(r"(<[^>]+>)", text[i:])
+                    tag_match = _HTML_TAG.match(text, i)
                     if tag_match:
-                        nodes.append(HtmlNode(tag_match.group(1)))
-                        i += len(tag_match.group(1))
+                        nodes.append(HtmlNode(tag_match[0]))
+                        i = tag_match.end()
                         continue
 
             # Newline handler (crucial to restart cursor for block elements)
